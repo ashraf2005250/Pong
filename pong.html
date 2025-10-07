@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pong – Vanilla JS (commenté)</title>
+  <style>
+    /* === Thème & variables CSS (design) === */
+    :root {
+      --bg: #0b0b0f;          /* fond global */
+      --panel: #121218;       /* panneau */
+      --ink: #f3f3f7;         /* texte principal */
+      --muted: #9aa0aa;       /* texte atténué */
+      --accent: #36d399;      /* accent vert (badges) */
+      --accent-2: #ff7849;    /* accent orange (balle) */
+      --shadow: 0 10px 35px rgba(0,0,0,.45);
+      --radius: 20px;         /* arrondis */
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      /* Mise en page centrée + fond dégradé subtil */
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial, "Noto Sans";
+      background: radial-gradient(1200px 800px at 20% -10%, #12121a 0%, var(--bg) 60%),
+                  radial-gradient(1200px 800px at 120% 110%, #101018 0%, var(--bg) 60%);
+      color: var(--ink);
+      display: grid; place-items: center; padding: 24px;
+    }
+
+    /* Conteneur visuel principal */
+    .shell {
+      width: min(100%, 1000px);
+      background: linear-gradient(180deg, #14141c, #0f0f14);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      border: 1px solid rgba(255,255,255,.06);
+      padding: 20px 20px 16px;
+    }
+
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .brand { font-weight: 700; letter-spacing: .4px; }
+    .kpis { display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 14px; }
+    .tag { padding: 4px 10px; border-radius: 999px; background: #131821; color: var(--accent); border: 1px solid rgba(54,211,153,.25); }
+
+    /* Canvas dans un wrapper pour HUD (score/messages) en overlay */
+    .board-wrap { position: relative; border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,.06); }
+    canvas { display: block; width: 100%; height: auto; background: radial-gradient(1200px 600px at 50% 50%, #0c0f14 0%, #06070b 60%); }
+
+    /* HUD = couche au-dessus du canvas (score + aide) non interactive */
+    .hud { position: absolute; inset: 0; pointer-events: none; display: grid; place-items: center; }
+    .score { position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+             font-weight: 800; font-size: clamp(20px, 3.8vw, 36px); letter-spacing: 2px; color: #e9eef7; text-shadow: 0 2px 12px rgba(0,0,0,.6); }
+    .msg { text-align: center; color: var(--muted); font-size: clamp(14px, 2.4vw, 16px); }
+    .controls { margin-top: 8px; opacity: .9; }
+
+    /* Panneau bas : boutons & options */
+    .panel { margin-top: 14px; display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; color: var(--muted); font-size: 14px; }
+    .btns { display: flex; gap: 10px; }
+    button {
+      appearance: none; border: 1px solid rgba(255,255,255,.06); color: var(--ink);
+      background: #12161f; padding: 10px 14px; border-radius: 12px; cursor: pointer;
+      transition: transform .06s ease, background .2s ease, border-color .2s ease;
+    }
+    button:hover { background: #162030; border-color: rgba(255,255,255,.12); }
+    button:active { transform: translateY(1px); }
+
+    .switch { display: inline-flex; align-items: center; gap: 8px; }
+    .switch input { accent-color: var(--accent); width: 18px; height: 18px; }
+
+    @media (max-width: 640px) {
+      .panel { grid-template-columns: 1fr; }
+      .btns { justify-content: space-between; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell" role="main">
+    <div class="topbar">
+      <div class="brand">🎮 Pong — Vanilla JS</div>
+      <div class="kpis">
+        <span class="tag" title="Rendu pixel‑perfect sur écrans Retina">HiDPI</span>
+        <span class="tag" title="Jouable mobile">Touch</span>
+        <span class="tag" title="Audio context">Beep</span>
+      </div>
+    </div>
+
+    <!-- Zone de jeu -->
+    <div class="board-wrap">
+      <canvas id="board" width="960" height="600" aria-label="Aire de jeu du Pong"></canvas>
+      <div class="hud" aria-hidden="true">
+        <div class="score" id="score">0 : 0</div>
+        <div class="msg" id="msg">
+          <div><strong>Espace</strong> = Pause/Reprendre • <strong>R</strong> = Reset • <strong>↑/↓</strong> ou <strong>W/S</strong></div>
+          <div class="controls">Sur mobile : glisse le doigt sur la moitié gauche pour bouger ta raquette.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Panneau d'options -->
+    <div class="panel">
+      <div class="hint">Astuce : active « Mode entraînement » pour ralentir la balle pendant l’apprentissage.</div>
+      <div class="btns">
+        <label class="switch"><input type="checkbox" id="practiceToggle" /> Mode entraînement</label>
+        <button id="pauseBtn" type="button">⏸️ Pause</button>
+        <button id="resetBtn" type="button">🔄 Reset</button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+  /*************************************************
+   * 1) Utilitaire HiDPI : rendre le canvas net
+   * - On adapte la résolution interne du canvas
+   *   au devicePixelRatio (écrans Retina, etc.).
+   * - On remet l'échelle des dessins en pixels CSS.
+   *************************************************/
+  function fitHiDPI(canvas) {
+    const dpr = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
+    const { clientWidth, clientHeight } = canvas; // taille CSS visible
+    canvas.width = Math.round(clientWidth * dpr);  // pixels réels
+    canvas.height = Math.round(clientHeight * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);       // échelle de dessin => pixels CSS
+    return { ctx, dpr };
+  }
+
+  /*************************************************
+   * 2) Audio minimal avec WebAudio
+   * - Génère de petits "bips" sans fichiers.
+   *************************************************/
+  const beep = (() => {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = AudioCtx ? new AudioCtx() : null;
+    const play = (freq = 400, dur = 0.05, type = 'square', gain = 0.02) => {
+      if (!ctx) return;                   // si pas support audio
+      const now = ctx.currentTime;
+      const o = ctx.createOscillator();   // source
+      const g = ctx.createGain();         // volume
+      o.type = type; o.frequency.value = freq;
+      g.gain.value = gain;
+      o.connect(g).connect(ctx.destination);
+      o.start(now); o.stop(now + dur);
+    };
+    return { play, ctx };
+  })();
+
+  /*************************************************
+   * 3) Entités du jeu : Paddle (raquette) & Ball (balle)
+   *************************************************/
+  class Paddle {
+    constructor(x, y, w, h, speed, color = '#e8f4ff') {
+      // Position, dimensions, vitesse verticale
+      Object.assign(this, { x, y, w, h, speed, color, vy: 0 });
+    }
+    rect() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+    move(dy, boundsH) {
+      // Déplacement borné à l'aire de jeu (0..boundsH)
+      this.y = Math.max(0, Math.min(boundsH - this.h, this.y + dy));
+    }
+    draw(ctx) { ctx.fillStyle = this.color; ctx.fillRect(this.x, this.y, this.w, this.h); }
+  }
+
+  class Ball {
+    constructor(x, y, r, speed, color = getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#ff7849') {
+      Object.assign(this, { x, y, r, speed, color });
+      // Angle de départ légèrement aléatoire (évite allers-retours trop verticaux)
+      const angle = (Math.random() * 0.6 - 0.3) + (Math.random() < 0.5 ? Math.PI : 0);
+      this.vx = Math.cos(angle) * speed * (Math.random() < 0.5 ? 1 : -1);
+      this.vy = Math.sin(angle) * speed;
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  /*************************************************
+   * 4) Classe Game : boucle, physique, entrées, rendu
+   *************************************************/
+  class Game {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+
+      // Dimensions logiques de l'aire (liées au CSS, pas aux pixels réels)
+      this.w = canvas.clientWidth; this.h = Math.round(this.w * 0.625); // ratio 16:10
+      canvas.style.aspectRatio = '16 / 10';
+      canvas.style.height = 'auto';
+
+      // Initialisation HiDPI (netteté)
+      fitHiDPI(canvas);
+
+      // États de jeu
+      this.running = true;         // pause/lecture
+      this.practice = false;       // mode entraînement (vitesse réduite)
+      this.leftScore = 0; this.rightScore = 0; this.maxScore = 11; // condition de victoire
+
+      // Objets (tailles & vitesses réglées pour un gameplay agréable)
+      const padH = 90, padW = 14, margin = 20;
+      this.left = new Paddle(margin, (this.h - padH)/2, padW, padH, 8);
+      this.right = new Paddle(this.w - margin - padW, (this.h - padH)/2, padW, padH, 7.6);
+      this.ball = new Ball(this.w/2, this.h/2, 8, 6);
+
+      // Entrées utilisateur
+      this.keys = new Set();
+      this._bindEvents();
+
+      // Delta timing (pour mouvements indépendants du FPS)
+      this.lastTime = 0;
+
+      // Démarrage boucle de jeu
+      requestAnimationFrame((t) => this.loop(t));
+      this._updateHUD();
+
+      // Refit HiDPI sur redimensionnement
+      this._onResize = () => { fitHiDPI(this.canvas); };
+      window.addEventListener('resize', this._onResize);
+    }
+
+    // Replace la balle au centre avec une direction donnée (-1 gauche / +1 droite)
+    resetBall(direction = 1) {
+      this.ball = new Ball(this.w/2, this.h/2, 8, 6 * (this.practice ? 0.65 : 1));
+      this.ball.vx = Math.abs(this.ball.vx) * direction;
+      beep.play(240, 0.07, 'square', 0.03);
+    }
+
+    // Pause / Reprendre
+    togglePause() {
+      this.running = !this.running;
+      document.getElementById('pauseBtn').textContent = this.running ? '⏸️ Pause' : '▶️ Reprendre';
+      document.getElementById('msg').style.opacity = this.running ? 0.85 : 1;
+    }
+
+    // Active/désactive entraînement (ralentit la balle actuelle)
+    setPractice(on) {
+      this.practice = on;
+      this.ball.vx *= on ? 0.65 : (1/0.65);
+      this.ball.vy *= on ? 0.65 : (1/0.65);
+    }
+
+    // Gestion des événements : clavier, boutons, tactile
+    _bindEvents() {
+      const scoreEl = document.getElementById('score');
+      const msgEl = document.getElementById('msg');
+
+      // Clavier : on ajoute/retire des touches actives dans un Set
+      window.addEventListener('keydown', (e) => {
+        if (['ArrowUp','ArrowDown','w','s','W','S'].includes(e.key)) { this.keys.add(e.key); }
+        if (e.key === ' ' ) { e.preventDefault(); this.togglePause(); }
+        if (e.key === 'r' || e.key === 'R') { this._fullReset(); }
+      });
+      window.addEventListener('keyup', (e) => this.keys.delete(e.key));
+
+      // Boutons UI
+      document.getElementById('pauseBtn').addEventListener('click', () => this.togglePause());
+      document.getElementById('resetBtn').addEventListener('click', () => this._fullReset());
+      document.getElementById('practiceToggle').addEventListener('change', (e) => this.setPractice(e.target.checked));
+
+      // Tactile : déplacer la raquette gauche en suivant le doigt (moitié gauche)
+      const touch = (clientY) => {
+        const rect = this.canvas.getBoundingClientRect();
+        const y = clientY - rect.top;            // pixel CSS
+        this.left.y = Math.max(0, Math.min(this.h - this.left.h, y - this.left.h/2));
+      };
+      this.canvas.addEventListener('touchstart', (e) => { if (e.touches.length) touch(e.touches[0].clientY); }, { passive: true });
+      this.canvas.addEventListener('touchmove',  (e) => { if (e.touches.length) touch(e.touches[0].clientY); }, { passive: true });
+
+      // Aide visible 3s
+      msgEl.style.opacity = 0.9; setTimeout(() => { msgEl.style.opacity = 0.6; }, 3000);
+
+      this._scoreEl = scoreEl;
+    }
+
+    // Remise à zéro complète (scores + balle)
+    _fullReset() {
+      this.leftScore = 0; this.rightScore = 0; this.running = true;
+      document.getElementById('pauseBtn').textContent = '⏸️ Pause';
+      this.resetBall(Math.random() < 0.5 ? -1 : 1);
+      this._updateHUD();
+    }
+
+    // Met à jour l'affichage du score
+    _updateHUD() { this._scoreEl.textContent = `${this.leftScore} : ${this.rightScore}`; }
+
+    // Dessine le filet central (pointillés)
+    _drawNet(ctx, w, h) {
+      ctx.save(); ctx.globalAlpha = .35; ctx.fillStyle = '#cfe6ff';
+      const dashH = 12, gap = 10, x = w/2 - 2, netW = 4;
+      for (let y = 10; y < h - 10; y += dashH + gap) ctx.fillRect(x, y, netW, dashH);
+      ctx.restore();
+    }
+
+    // *** Physique & logique d'une frame ***
+    _physics(dt) {
+      const b = this.ball, L = this.left, R = this.right, w = this.w, h = this.h;
+
+      // 1) Limitation de la vitesse (cap) selon le mode
+      const speedCap = this.practice ? 7.2 : 12;
+      const speed = Math.hypot(b.vx, b.vy);
+      if (speed > speedCap) { b.vx *= speedCap/speed; b.vy *= speedCap/speed; }
+
+      // 2) Entrées joueur (Set de touches)
+      const up = this.keys.has('ArrowUp') || this.keys.has('w') || this.keys.has('W');
+      const down = this.keys.has('ArrowDown') || this.keys.has('s') || this.keys.has('S');
+      if (up && !down) L.move(-L.speed * dt, h); else if (down && !up) L.move(L.speed * dt, h);
+
+      // 3) IA simple : la raquette droite se rapproche de la y de la balle
+      const targetY = b.y - R.h/2;              // centre sur la balle
+      const diff = targetY - R.y;               // écart vertical
+      R.move(Math.max(-R.speed, Math.min(R.speed, diff)) * dt * (this.practice ? 0.9 : 1), h);
+
+      // 4) Déplacement de la balle (intègre la vitesse)
+      b.x += b.vx * dt; b.y += b.vy * dt;
+
+      // 5) Collisions haut/bas (inversion vy)
+      if (b.y - b.r < 0) { b.y = b.r; b.vy *= -1; beep.play(700, .04, 'square', .025); }
+      if (b.y + b.r > h) { b.y = h - b.r; b.vy *= -1; beep.play(700, .04, 'square', .025); }
+
+      // 6) Collision cercle/rectangle avec une raquette (AABB vs cercle)
+      const collide = (p) => {
+        // On projette le centre de la balle sur l'AABB de la raquette (clamp)
+        const cx = Math.max(p.x, Math.min(b.x, p.x + p.w));
+        const cy = Math.max(p.y, Math.min(b.y, p.y + p.h));
+        const dx = b.x - cx, dy = b.y - cy;     // vecteur du point le + proche au centre
+        return dx*dx + dy*dy <= b.r*b.r;        // collision si distance <= rayon
+      };
+
+      // 7) Réponses de collision : angle de sortie dépendant du point d'impact
+      if (collide(L) && b.vx < 0) {
+        const impact = ((b.y - (L.y + L.h/2)) / (L.h/2)); // -1..1
+        const angle = impact * 0.75;                      // limite l'angle max
+        const speedUp = 1.04;                             // légère accélération à chaque touch
+        const newSpeed = Math.min(speedCap, Math.hypot(b.vx, b.vy) * speedUp);
+        b.vx = Math.abs(Math.cos(angle) * newSpeed);      // rebond vers la droite
+        b.vy = Math.sin(angle) * newSpeed;
+        b.x = L.x + L.w + b.r + 0.5;                      // évite de rester "collé"
+        beep.play(520, .05, 'square', .03);
+      }
+
+      if (collide(R) && b.vx > 0) {
+        const impact = ((b.y - (R.y + R.h/2)) / (R.h/2));
+        const angle = impact * 0.75;
+        const speedUp = 1.04;
+        const newSpeed = Math.min(speedCap, Math.hypot(b.vx, b.vy) * speedUp);
+        b.vx = -Math.abs(Math.cos(angle) * newSpeed);     // rebond vers la gauche
+        b.vy = Math.sin(angle) * newSpeed;
+        b.x = R.x - b.r - 0.5;
+        beep.play(420, .05, 'square', .03);
+      }
+
+      // 8) Conditions de score : sortie de l'écran à gauche/droite
+      if (b.x + b.r < 0) {           // point pour la droite
+        this.rightScore++; this._updateHUD();
+        beep.play(220, .12, 'sawtooth', .035);
+        if (this.rightScore >= this.maxScore) this._win('IA'); else this.resetBall(1);
+      }
+      if (b.x - b.r > w) {           // point pour la gauche (joueur)
+        this.leftScore++; this._updateHUD();
+        beep.play(300, .12, 'sawtooth', .035);
+        if (this.leftScore >= this.maxScore) this._win('Toi'); else this.resetBall(-1);
+      }
+    }
+
+    // Affichage victoire + mise en pause
+    _win(who) {
+      this.running = false;
+      const msg = document.getElementById('msg');
+      msg.innerHTML = `<strong>${who} gagne !</strong> Appuie sur <strong>R</strong> pour rejouer.`;
+      document.getElementById('pauseBtn').textContent = '▶️ Reprendre';
+    }
+
+    // Boucle principale : dt normalisé, update, render, replanifie la frame suivante
+    loop(t) {
+      // dt = temps relatif (en unités 60 FPS) pour garder des vitesses constantes
+      const dt = Math.min(1/30, (t - this.lastTime) / 16.6667) * 60;
+      this.lastTime = t;
+
+      // Refit HiDPI à chaque frame (garde un rendu net si resize)
+      const { ctx } = fitHiDPI(this.canvas);
+      this.w = this.canvas.clientWidth; this.h = Math.round(this.w * 0.625);
+
+      // Update logique
+      if (this.running) this._physics(dt);
+
+      // --- Rendu ---
+      ctx.clearRect(0, 0, this.w, this.h);
+
+      // Lueur centrale discrète (ambiance)
+      const grd = ctx.createRadialGradient(this.w/2, this.h/2, 0, this.w/2, this.h/2, Math.max(this.w, this.h));
+      grd.addColorStop(0, 'rgba(70,110,140,0.08)');
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grd; ctx.fillRect(0,0,this.w,this.h);
+
+      this._drawNet(ctx, this.w, this.h);  // filet
+
+      // Dessin des entités
+      this.left.draw(ctx); this.right.draw(ctx); this.ball.draw(ctx);
+
+      // Prochaine frame
+      requestAnimationFrame((nt) => this.loop(nt));
+    }
+  }
+
+  /*************************************************
+   * 5) Bootstrap : attendre le DOM, initialiser Game
+   *    et gérer l'AudioContext (politique mobile)
+   *************************************************/
+  window.addEventListener('DOMContentLoaded', () => {
+    const canvas = document.getElementById('board');
+    // Fixer une hauteur initiale cohérente avec l'aspect ratio
+    const rect = canvas.getBoundingClientRect();
+    canvas.style.height = Math.round(rect.width * 0.625) + 'px';
+
+    const game = new Game(canvas);
+
+    // Mobile : reprise de l'AudioContext sur premier geste utilisateur
+    const resumeAudio = () => {
+      if (beep.ctx && beep.ctx.state === 'suspended') beep.ctx.resume();
+      window.removeEventListener('touchstart', resumeAudio);
+      window.removeEventListener('keydown', resumeAudio);
+    };
+    window.addEventListener('touchstart', resumeAudio, { passive: true });
+    window.addEventListener('keydown', resumeAudio);
+  });
+  </script>
+</body>
+</html>
